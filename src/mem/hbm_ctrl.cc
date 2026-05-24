@@ -112,6 +112,19 @@ HBMCtrl::recvAtomic(PacketPtr pkt)
 void
 HBMCtrl::recvFunctional(PacketPtr pkt)
 {
+    // Update address, if address belong to migrated page
+    if (iasUnit) {
+        const Addr page_number = pkt->getAddr() >> iasUnit->getPageShift();
+        Addr new_page_number;
+        if (iasUnit->lookupMigrationTable(page_number, new_page_number)) {
+            const Addr offset = pkt->getAddr() & (iasUnit->getPageBytes()-1);
+            const Addr new_addr = new_page_number << iasUnit->getPageShift() | offset;
+            DPRINTF(MemCtrl, "Update address for %#x. new address: %#x. (functional)\n",
+                    pkt->getAddr(), new_addr);
+            pkt->setAddr(new_addr);
+        }
+    }
+
     bool found = recvFunctionalLogic(pkt, pc0Int);
 
     if (!found) {
@@ -209,6 +222,19 @@ HBMCtrl::recvTimingReq(PacketPtr pkt)
     // This is where we enter from the outside world
     DPRINTF(MemCtrl, "recvTimingReq: request %s addr %#x size %d\n",
             pkt->cmdString(), pkt->getAddr(), pkt->getSize());
+        
+    // Update address, if address belong to migrated page
+    if (iasUnit) {
+        const Addr page_number = pkt->getAddr() >> iasUnit->getPageShift();
+        Addr new_page_number;
+        if (iasUnit->lookupMigrationTable(page_number, new_page_number)) {
+            const Addr offset = pkt->getAddr() & (iasUnit->getPageBytes()-1);
+            const Addr new_addr = new_page_number << iasUnit->getPageShift() | offset;
+            pkt->setAddr(new_addr);
+            DPRINTF(MemCtrl, "Update address for %#x. new address: %#x\n",
+                    pkt->getAddr(), new_addr);
+        }
+    }
 
     panic_if(pkt->cacheResponding(), "Should not see packets where cache "
                                         "is responding");
@@ -224,12 +250,15 @@ HBMCtrl::recvTimingReq(PacketPtr pkt)
 
     // What type of media does this packet access?
     bool is_pc0;
-
-    // TODO: make the interleaving bit across pseudo channels a parameter
-    if (bits(pkt->getAddr(), 6) == 0) {
+    if (pc0Int->getAddrRange().contains(pkt->getAddr())) {
         is_pc0 = true;
-    } else {
+        DPRINTF(MemCtrl, "recvTimingReq for PC0 memory\n");
+    } else if (pc1Int->getAddrRange().contains(pkt->getAddr())) {
         is_pc0 = false;
+        DPRINTF(MemCtrl, "recvTimingReq for PC1 memory\n");
+    } else {
+        panic("Can't handle address range for packet %s\n",
+              pkt->print());
     }
 
     // Find out how many memory packets a pkt translates to

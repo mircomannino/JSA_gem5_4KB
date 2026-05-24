@@ -253,7 +253,6 @@ class HBMCtrl : public MemCtrl
     virtual void startup() override;
     virtual void drainResume() override;
 
-
   protected:
     Tick recvAtomic(PacketPtr pkt) override;
     Tick recvAtomicBackdoor(PacketPtr pkt, MemBackdoorPtr &backdoor) override;

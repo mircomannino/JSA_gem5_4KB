@@ -60,17 +60,23 @@ def _get_hwp(hwp_option):
 def _get_cache_opts(level, options):
     opts = {}
 
-    size_attr = f"{level}_size"
+    size_attr = "{}_size".format(level)
     if hasattr(options, size_attr):
         opts["size"] = getattr(options, size_attr)
 
-    assoc_attr = f"{level}_assoc"
+    assoc_attr = "{}_assoc".format(level)
     if hasattr(options, assoc_attr):
         opts["assoc"] = getattr(options, assoc_attr)
 
-    prefetcher_attr = f"{level}_hwp_type"
+    prefetcher_attr = "{}_hwp_type".format(level)
     if hasattr(options, prefetcher_attr):
         opts["prefetcher"] = _get_hwp(getattr(options, prefetcher_attr))
+
+    lat_attr = "{}_lat".format(level)
+    if hasattr(options, lat_attr):
+        opts["response_latency"] = getattr(options, lat_attr)
+        opts["tag_latency"] = getattr(options, lat_attr)
+        opts["data_latency"] = getattr(options, lat_attr)
 
     return opts
 
@@ -110,18 +116,37 @@ def config_cache(options, system):
             None,
         )
     else:
-        dcache_class, icache_class, l2_cache_class, walk_cache_class = (
-            L1_DCache,
-            L1_ICache,
-            L2Cache,
-            None,
-        )
-
+        if (options.ias_unit_opt): 
+            dcache_class, icache_class, l2_cache_class, l3_cache_class, walk_cache_class = (
+                    L1_DCacheIAS,
+                    L1_ICacheIAS,
+                    L2Cache,
+                    L3Cache,
+                    None,
+            )
+        else:
+            dcache_class, icache_class, l2_cache_class, l3_cache_class, walk_cache_class = (
+                    L1_DCache,
+                    L1_ICache,
+                    L2Cache,
+                    L3Cache,
+                    None,
+            )
         if get_runtime_isa() in [ISA.X86, ISA.RISCV]:
             walk_cache_class = PageTableWalkerCache
 
     # Set the cache line size of the system
     system.cache_line_size = options.cacheline_size
+
+    # Check cache hierarchy
+    if not options.l2cache and options.l3cache:
+        fatal("Cannot use l3cache without l2cache")
+
+    # Create l2XBar and l3XBar
+    if options.l2cache: 
+        system.l2bus = [L2XBar() for i in range(0, options.num_cpus)]
+    if options.l3cache:
+        system.l3bus = L2XBar()
 
     # If elastic trace generation is enabled, make sure the memory system is
     # minimal so that compute delays do not include memory access latencies.
@@ -134,13 +159,28 @@ def config_cache(options, system):
         # Provide a clock for the L2 and the L1-to-L2 bus here as they
         # are not connected using addTwoLevelCacheHierarchy. Use the
         # same clock as the CPUs.
-        system.l2 = l2_cache_class(
-            clk_domain=system.cpu_clk_domain, **_get_cache_opts("l2", options)
+        system.l2cache = [l2_cache_class(
+            clk_domain=system.cpu_clk_domain, 
+            **_get_cache_opts("l2", options)
+        ) for i in range(0, options.num_cpus)]
+    
+    if options.l2cache and options.l3cache:
+        # Create the L3 
+        system.l3cache = l3_cache_class(
+            clk_domain=system.cpu_clk_domain,
+            **_get_cache_opts("l3", options)
         )
-
-        system.tol2bus = L2XBar(clk_domain=system.cpu_clk_domain)
-        system.l2.cpu_side = system.tol2bus.mem_side_ports
-        system.l2.mem_side = system.membus.cpu_side_ports
+        # Connect L2 and L3 cache to memory system
+        for i in range(0, options.num_cpus):
+            system.l2cache[i].cpu_side = system.l2bus[i].mem_side_ports
+            system.l2cache[i].mem_side = system.l3bus.cpu_side_ports
+        system.l3cache.cpu_side = system.l3bus.mem_side_ports
+        system.l3cache.mem_side = system.membus.cpu_side_ports
+    elif options.l2cache:
+        # Connect the L2 to the main memory
+        for i in range(0, options.num_cpus):
+            system.l2cache[i].cpu_side = system.l2bus[i].mem_side_ports
+            system.l2cache[i].mem_side = system.membus.cpu_side_ports
 
     if options.memchecker:
         system.memchecker = MemChecker()
@@ -176,8 +216,11 @@ def config_cache(options, system):
 
             # When connecting the caches, the clock is also inherited
             # from the CPU in question
+            # system.cpu[i].addPrivateSplitL1Caches(
+            #     icache, dcache, iwalkcache, dwalkcache
+            # )
             system.cpu[i].addPrivateSplitL1Caches(
-                icache, dcache, iwalkcache, dwalkcache
+                icache, dcache, None, None
             )
 
             if options.memchecker:
@@ -208,7 +251,7 @@ def config_cache(options, system):
         system.cpu[i].createInterruptController()
         if options.l2cache:
             system.cpu[i].connectAllPorts(
-                system.tol2bus.cpu_side_ports,
+                system.l2bus[i].cpu_side_ports,
                 system.membus.cpu_side_ports,
                 system.membus.mem_side_ports,
             )
@@ -221,6 +264,53 @@ def config_cache(options, system):
 
     return system
 
+def config_cache_switch_cpus(cpus, system, options):
+    '''
+    This function is used to configure dcache, icache, and pwcache for a 
+    switch cpus.
+    l2 and l3 cache should be already configured at system level. We need
+    just to connect l1 cache to l2 cache (if any).
+    NOTE: No need to connect memory ports. they are inherited from system.cpu
+    '''
+    dcache_class, icache_class, walk_cache_class = (
+        L1_DCache,
+        L1_ICache,
+        None,
+    )
+    for i in range(options.num_cpus):
+        if options.caches:
+            icache = icache_class(**_get_cache_opts("l1i", options))
+            dcache = dcache_class(**_get_cache_opts("l1d", options))
+
+            # If we have a walker cache specified, instantiate two
+            # instances here
+            if walk_cache_class:
+                iwalkcache = walk_cache_class()
+                dwalkcache = walk_cache_class()
+            else:
+                iwalkcache = None
+                dwalkcache = None
+
+        elif options.external_memory_system:
+            # These port names are presented to whatever 'external' system
+            # gem5 is connecting to.  Its configuration will likely depend
+            # on these names.  For simplicity, we would advise configuring
+            # it to use this naming scheme; if this isn't possible, change
+            # the names below.
+            if get_runtime_isa() in [ISA.X86, ISA.ARM, ISA.RISCV]:
+                cpus[i].addPrivateSplitL1Caches(
+                    ExternalCache("cpu%d.icache" % i),
+                    ExternalCache("cpu%d.dcache" % i),
+                    ExternalCache("cpu%d.itb_walker_cache" % i),
+                    ExternalCache("cpu%d.dtb_walker_cache" % i),
+                )
+            else:
+                cpus[i].addPrivateSplitL1Caches(
+                    ExternalCache("cpu%d.icache" % i),
+                    ExternalCache("cpu%d.dcache" % i),
+                )
+
+        cpus[i].createInterruptController()
 
 # ExternalSlave provides a "port", but when that port connects to a cache,
 # the connecting CPU SimObject wants to refer to its "cpu_side".

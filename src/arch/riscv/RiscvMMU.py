@@ -60,3 +60,7 @@ class RiscvMMU(BaseMMU):
     def connectWalkerPorts(self, iport, dport):
         self.itb.walker.port = iport
         self.dtb.walker.port = dport
+    
+    def connectWalkerPortsSTB(self, sport):
+        if self.stb != None:
+            self.stb.walker.port = sport

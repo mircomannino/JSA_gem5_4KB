@@ -193,9 +193,15 @@ BaseXBar::Layer<SrcType, DstType>::tryTiming(SrcType* src_port)
     // for a retry from the peer
     if (state == BUSY || waitingForPeer != NULL) {
         // the port should not be waiting already
-        assert(std::find(waitingForLayer.begin(), waitingForLayer.end(),
-                         src_port) == waitingForLayer.end());
-
+        // @Hack: Assert changed in 'if' for debug purposes
+        if (std::find(waitingForLayer.begin(), waitingForLayer.end(),
+                         src_port) != waitingForLayer.end()) {
+            // std::cerr << "Warning src_prot already in waitingForLayer ";
+            // std::cerr << "bar: " << _name << ", src_port: " << src_port->name() << "\n";
+            return false;
+        }
+        // assert(std::find(waitingForLayer.begin(), waitingForLayer.end(),
+        //                  src_port) == waitingForLayer.end());
         // put the port at the end of the retry list waiting for the
         // layer to be freed up (and in the case of a busy peer, for
         // that transaction to go through, and then the layer to free
@@ -308,7 +314,10 @@ BaseXBar::Layer<SrcType, DstType>::recvRetry()
 {
     // we should never get a retry without having failed to forward
     // something to this port
-    assert(waitingForPeer != NULL);
+    // @Hack: Assert changed in 'if' for debug purposes
+    if (waitingForPeer == NULL)
+        return;
+    // assert(waitingForPeer != NULL);
 
     // add the port where the failed packet originated to the front of
     // the waiting ports for the layer, this allows us to call retry

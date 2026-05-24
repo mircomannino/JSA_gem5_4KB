@@ -64,6 +64,8 @@
 namespace gem5
 {
 
+class MemCtrl;
+
 namespace memory
 {
 

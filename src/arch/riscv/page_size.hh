@@ -50,7 +50,8 @@ namespace gem5
 namespace RiscvISA
 {
 
-const Addr PageShift = 12;
+const Addr PageShift = 12;  // 4KB
+// const Addr PageShift = 21;  // 2MB
 const Addr PageBytes = 1ULL << PageShift;
 
 } // namespace RiscvISA

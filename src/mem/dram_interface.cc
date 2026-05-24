@@ -48,6 +48,8 @@
 #include "debug/DRAMState.hh"
 #include "sim/system.hh"
 
+#include "mem/hbm_ctrl.hh"
+
 namespace gem5
 {
 
@@ -55,6 +57,8 @@ using namespace Data;
 
 namespace memory
 {
+
+class HBMCtrl;
 
 std::pair<MemPacketQueue::iterator, Tick>
 DRAMInterface::chooseNextFRFCFS(MemPacketQueue& queue, Tick min_col_at) const
@@ -371,7 +375,11 @@ DRAMInterface::doBurstAccess(MemPacket* mem_pkt, Tick next_burst_at,
 
     // Determine the access latency and update the bank state
     if (bank_ref.openRow == mem_pkt->row) {
-        // nothing to do
+        if (mem_pkt->isRead()) {
+            stats.rowBufferBytesRead += burstSize;
+        } else {
+            stats.rowBufferBytesWritten += burstSize;
+        }
     } else {
         row_hit = false;
 
@@ -612,6 +620,14 @@ DRAMInterface::doBurstAccess(MemPacket* mem_pkt, Tick next_burst_at,
         stats.perBankWrBursts[mem_pkt->bankId]++;
 
     }
+    
+    // Update physical page counters in IASUnit
+    if (ctrl->hasIASUnit()) {
+        ctrl->getIASUnitPtr()->updatePhysicalPageCounter(
+            mem_pkt->getAddr(), mem_pkt->isRead(), &row_hit
+        );
+    }
+
     // Update bus state to reflect when previous command was issued
     return std::make_pair(cmd_at, cmd_at + burst_gap);
 }
@@ -1889,6 +1905,11 @@ DRAMInterface::DRAMStats::DRAMStats(DRAMInterface &_dram)
             "Total bytes read"),
     ADD_STAT(bytesWritten, statistics::units::Byte::get(),
             "Total bytes written"),
+
+    ADD_STAT(rowBufferBytesRead, statistics::units::Byte::get(),
+            "Total bytes read from row buffer"),
+    ADD_STAT(rowBufferBytesWritten, statistics::units::Byte::get(),
+            "Total bytes written from row buffer"),
 
     ADD_STAT(avgRdBW, statistics::units::Rate<
                 statistics::units::Byte, statistics::units::Second>::get(),

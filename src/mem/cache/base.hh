@@ -1354,6 +1354,22 @@ class BaseCache : public ClockedObject
      */
     void serialize(CheckpointOut &cp) const override;
     void unserialize(CheckpointIn &cp) override;
+
+    void invalidateBlock(const Addr addr)
+    {
+        unsigned dirtyBit = 0x08;
+    
+        // Find block
+        CacheBlk *blk = tags->findBlock(addr, false);
+
+        // Invalidate block (if it is in cache)
+        if (blk) {
+            if (blk->isSet(dirtyBit)) {
+                writebackVisitor(*blk);
+            }
+            invalidateBlock(blk);
+        }
+    }
 };
 
 /**

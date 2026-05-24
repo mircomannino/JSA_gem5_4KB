@@ -60,8 +60,11 @@
 #include "params/MemCtrl.hh"
 #include "sim/eventq.hh"
 
+#include "mem/ias_unit/ias_unit.hh"
+
 namespace gem5
 {
+class IASUnit;
 
 namespace memory
 {
@@ -551,6 +554,9 @@ class MemCtrl : public qos::MemCtrl
 
     Tick prevArrival;
 
+    /** IAS Unit object pointer */
+    IASUnit *iasUnit;
+
     /**
      * The soonest you have to start thinking about the next request
      * is the longest access time that can occur before
@@ -778,6 +784,9 @@ class MemCtrl : public qos::MemCtrl
     virtual void init() override;
     virtual void startup() override;
     virtual void drainResume() override;
+
+    bool hasIASUnit() { return (iasUnit != nullptr);  }
+    IASUnit* getIASUnitPtr() const { return iasUnit; }
 
   protected:
 

@@ -42,6 +42,7 @@ from m5.proxy import *
 
 from m5.objects.BaseCPU import BaseCPU
 from m5.objects.FUPool import *
+from m5.objects.IASUnit import IASUnit
 
 # from m5.objects.O3Checker import O3Checker
 from m5.objects.BranchPredictor import *
@@ -192,3 +193,6 @@ class BaseO3CPU(BaseCPU):
         TournamentBP(numThreads=Parent.numThreads), "Branch Predictor"
     )
     needsTSO = Param.Bool(False, "Enable TSO Memory model")
+
+    # Connection with IASUnit
+    ias_unit = Param.IASUnit(NULL, "IAS Unit object")

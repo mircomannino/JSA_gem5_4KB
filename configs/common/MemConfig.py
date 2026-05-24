@@ -33,9 +33,14 @@
 # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-import m5.objects
+from urllib import response
+import m5
+from m5.objects import *
 from common import ObjectList
 from common import HMC
+
+from common.Caches import *
+from common.XBars import *
 
 
 def create_mem_intf(intf, r, i, intlv_bits, intlv_size, xor_low_bit):
@@ -280,3 +285,124 @@ def config_mem(options, system):
             mem_ctrls[i].port = xbar.mem_side_ports
 
     subsystem.mem_ctrls = mem_ctrls
+
+def config_mem_ias(options, system):
+    # Create the memory controller
+    if (options.hybrid_mem):
+        # Create an hybrid memory conrtoller (NVM + DRAM)
+        system.memories = [
+            ObjectList.mem_list.get(options.nvm_type)(range=system.mem_ranges[0]),
+            ObjectList.mem_list.get(options.mem_type)(range=system.mem_ranges[1])
+        ]
+
+        system.mem_ctrl = HBMCtrl()
+        system.mem_ctrl.dram = system.memories[0]
+        system.mem_ctrl.dram_2 = system.memories[1]
+    else:
+        # Create a DDR4 memory controller
+        system.mem_ctrl = MemCtrl()
+        if (options.mem_type == "DDR4_2400_16x4"):
+            system.mem_ctrl.dram = DDR4_2400_16x4()
+        elif (options.mem_type == "PCM_2400_16x4"):
+            system.mem_ctrl.dram = PCM_2400_16x4()
+        elif (options.mem_type == "STTRAM_2400_16x4"):
+            system.mem_ctrl.dram = STTRAM_2400_16x4()
+        elif (options.mem_type == "ReRAM_2400_16x4"):
+            system.mem_ctrl.dram = ReRAM_2400_16x4()
+        elif (options.mem_type == "NVM_2400_1x64"):
+            system.mem_ctrl.dram = NVM_2400_1x64()
+        else:
+            print("Invalid memory type: {}".format(options.mem_type))
+            exit()
+
+        system.mem_ctrl.dram.range = system.mem_ranges[0]
+
+    # Connect the controllers to the IASUnit
+    if options.ias_unit:
+        # Check TLB options
+        if options.ias_use_tlb:
+            if int(options.ias_itlb_size) == 0: 
+                fatal("Cannot use itlb size = 0")
+            if int(options.ias_dtlb_size) == 0: 
+                fatal("Cannot use dtlb size = 0")
+            if int(options.ias_stlb_size) == 0: 
+                fatal("Cannot use dtlb size = 0")
+            if int(options.ias_tc_size) == 0: 
+                fatal("Cannot use tc size = 0")
+
+        # Setup physical memory thresholds
+        if (options.hybrid_mem):
+            phys_mem_size_0 = options.nvm_size if options.phys_mem_size_0==None else options.phys_mem_size_0
+            phys_mem_size_1 = options.mem_size if options.phys_mem_size_1==None else options.phys_mem_size_1
+        else:
+            phys_mem_size_0 = options.mem_size if options.phys_mem_size_0==None else options.phys_mem_size_0
+            phys_mem_size_1 = phys_mem_size_0
+
+        # Create IASUnit
+        system.ias_unit = IASUnit(
+            clk_domain = system.cpu_clk_domain,
+            latency_request = options.latency_req,
+            latency_response = options.latency_resp,
+            latency_mem_access = options.latency_mem_acc,
+            page_shift = options.ias_page_shift,
+            use_tlb = options.ias_use_tlb,
+            use_stlb = options.ias_use_stlb,
+            itlb_size = options.ias_itlb_size,
+            dtlb_size = options.ias_dtlb_size,
+            stlb_size = options.ias_stlb_size,
+            dtlb_lat = options.ias_tlb_lat,
+            stlb_lat = options.ias_stlb_lat,
+            itlb_assoc = options.ias_tlb_assoc,
+            dtlb_assoc = options.ias_tlb_assoc,
+            stlb_assoc = options.ias_stlb_assoc,
+            use_tc = options.ias_use_tc,
+            tc_size = options.ias_tc_size,
+            tc_lat = options.ias_tc_lat,
+            tc_assoc = options.ias_tc_assoc,
+            use_pwc = options.ias_use_pwc,
+            pwc_size = options.ias_pwc_size,
+            pwc_assoc = options.ias_pwc_assoc,
+            use_hybrid_mem = options.hybrid_mem,
+            mem_intr_0 = system.mem_ctrl.dram,
+            mem_intr_1 = system.mem_ctrl.dram if (not options.hybrid_mem) else  system.mem_ctrl.dram_2,
+            phys_mem_size_0 = phys_mem_size_0,
+            phys_mem_size_1 = phys_mem_size_1,
+            hybrid_migration_policy = options.hybrid_migration_policy,
+            hybrid_memory_organization = options.hybrid_memory_organization,
+            migration_threshold = options.migration_threshold,
+            use_adaptive_migration_threshold = options.use_adaptive_migration_threshold,
+            migration_reset_period = options.migration_reset_period,
+            free_migration = options.free_migration,
+            second_memory_address = options.nvm_size,   # The second device (mem) starts where the first (nvm) ends
+            max_number_migrations = options.max_number_migrations,
+            tag_store_lat = options.tag_store_lat,
+            tag_store_assoc = options.tag_store_assoc,
+            page_counters_lat = options.page_counters_lat,
+            migration_table_lat = options.migration_table_lat,
+            migration_table_size = options.migration_table_size,
+            os_rmap_lat = options.os_rmap_lat,
+
+            cache_l1i = system.cpu[0].icache,
+            cache_l1d = system.cpu[0].dcache,
+            cache_l2 = system.l2cache[0],
+            cache_l3 = system.l3cache,
+
+        )
+
+        # Connect IAS Unit to the memory controller through a Coherent Bus
+        system.ias_xbar = IASXBar()
+        system.membus.mem_side_ports = system.ias_unit.cpu_side_ports
+        system.ias_unit.mem_side_ports = system.ias_xbar.cpu_side_ports
+        system.ias_xbar.mem_side_ports = system.mem_ctrl.port
+
+        # Connect IAS Unit to cpu
+        # If the standard switch is enabled, the IAS Unit is connected
+        # in the Simulation.py script to switch_cpus_1 cpu
+        if (not options.standard_switch):
+            system.cpu[0].ias_unit = system.ias_unit
+        
+        # Connect IAS Unit to mem_ctrl
+        system.mem_ctrl.ias_unit = system.ias_unit
+
+    else:
+        system.mem_ctrl.port = system.membus.mem_side_ports

@@ -70,6 +70,8 @@
 #include "params/BaseO3CPU.hh"
 #include "sim/process.hh"
 
+#include "mem/ias_unit/ias_unit.hh"
+
 namespace gem5
 {
 
@@ -79,6 +81,7 @@ class ThreadContext;
 
 class Checkpoint;
 class Process;
+class IASUnit;
 
 namespace o3
 {
@@ -543,6 +546,9 @@ class CPU : public BaseCPU
 
     /** Available thread ids in the cpu*/
     std::vector<ThreadID> tids;
+
+    /** IAS Unit object pointer */
+    IASUnit *iasUnit;
 
     /** CPU pushRequest function, forwards request to LSQ. */
     Fault

@@ -100,6 +100,7 @@ namespace RiscvISA
             State state;
             State nextState;
             int level;
+            PTESv39 *pteIntermediate;
             unsigned inflight;
             TlbEntry entry;
             PacketPtr read;
@@ -119,15 +120,21 @@ namespace RiscvISA
             WalkerState(Walker * _walker, BaseMMU::Translation *_translation,
                         const RequestPtr &_req, bool _isFunctional = false) :
                 walker(_walker), req(_req), state(Ready),
-                nextState(Ready), level(0), inflight(0),
+                nextState(Ready), level(0), pteIntermediate(new PTESv39),
+                inflight(0),
                 translation(_translation),
                 functional(_isFunctional), timing(false),
                 retrying(false), started(false), squashed(false)
             {
             }
+            ~WalkerState() 
+            { 
+              delete pteIntermediate; 
+            }
             void initState(ThreadContext * _tc, BaseMMU::Mode _mode,
                            bool _isTiming = false);
-            Fault startWalk();
+            Fault startWalk(uint32_t* level_ = nullptr, 
+                            PTESv39* pte_ = nullptr);
             Fault startFunctional(Addr &addr, unsigned &logBytes);
             bool recvPacket(PacketPtr pkt);
             unsigned numInflight() const;
@@ -139,7 +146,8 @@ namespace RiscvISA
             std::string name() const {return walker->name();}
 
           private:
-            void setupWalk(Addr vaddr);
+            void setupWalk(Addr vaddr, uint32_t* level_ = nullptr, 
+                           PTESv39* pte_ = nullptr);
             Fault stepWalk(PacketPtr &write);
             void sendPackets();
             void endWalk();
@@ -163,7 +171,9 @@ namespace RiscvISA
       public:
         // Kick off the state machine.
         Fault start(ThreadContext * _tc, BaseMMU::Translation *translation,
-                const RequestPtr &req, BaseMMU::Mode mode);
+                const RequestPtr &req, BaseMMU::Mode mode,
+                uint32_t *level_ = nullptr, PTESv39 *pte_ = nullptr,
+                uint64_t *latency = nullptr);
         Fault startFunctional(ThreadContext * _tc, Addr &addr,
                 unsigned &logBytes, BaseMMU::Mode mode);
         Port &getPort(const std::string &if_name,

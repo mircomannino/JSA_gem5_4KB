@@ -227,8 +227,9 @@ public:
             walk<EntryTypes...>(system, _pageSize, _basePtr,
                                 vaddr + offset, true, &entry);
 
-            entry.reset(paddr + offset, true, flags & Uncacheable,
-                        flags & ReadOnly);
+            // entry.reset(paddr + offset, true, flags & Uncacheable,
+            //             flags & ReadOnly);
+            entry.reset_leaf(paddr + offset);
             entry.write(system->physProxy);
 
             DPRINTF(MMU, "New mapping: %#x-%#x\n",
@@ -285,15 +286,19 @@ public:
          * which is serialized separately, we will serialize
          * just the base pointer
          */
-        paramOut(cp, "ptable.pointer", _basePtr);
+        ScopedCheckpointSection sec(cp, "ptable");
+        paramOut(cp, "pointer", _basePtr);
     }
 
     void
     unserialize(CheckpointIn &cp) override
     {
         EmulationPageTable::unserialize(cp);
-        paramIn(cp, "ptable.pointer", _basePtr);
+
+        ScopedCheckpointSection sec(cp, "ptable");
+        paramIn(cp, "pointer", _basePtr);
     }
+    
 };
 
 } // namespace gem5

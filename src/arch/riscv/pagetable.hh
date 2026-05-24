@@ -37,6 +37,9 @@
 #include "base/types.hh"
 #include "sim/serialize.hh"
 
+#include "mem/port_proxy.hh"
+#include "arch/riscv/page_size.hh"
+
 namespace gem5
 {
 
@@ -45,7 +48,7 @@ namespace RiscvISA {
 BitUnion64(SATP)
     Bitfield<63, 60> mode;
     Bitfield<59, 44> asid;
-    Bitfield<43, 0> ppn;
+    Bitfield<43, 0>  ppn;
 EndBitUnion(SATP)
 
 enum AddrXlateMode
@@ -53,12 +56,20 @@ enum AddrXlateMode
     BARE = 0,
     SV39 = 8,
     SV48 = 9,
+    SV57 = 0xA,
 };
 
 // Sv39 paging
 const Addr VADDR_BITS  = 39;
 const Addr LEVEL_BITS  = 9;
 const Addr LEVEL_MASK  = (1 << LEVEL_BITS) - 1;
+
+BitUnion64(VASv39) 
+    Bitfield<38, 30> vpn3;
+    Bitfield<29, 21> vpn2; 
+    Bitfield<20, 12> vpn1; 
+    Bitfield<11, 0>  offset;
+EndBitUnion(VASv39) 
 
 BitUnion64(PTESv39)
     Bitfield<53, 10> ppn;
@@ -75,6 +86,88 @@ BitUnion64(PTESv39)
     Bitfield<1> r;
     Bitfield<0> v;
 EndBitUnion(PTESv39)
+
+
+template <int first, int last>
+class HierarchySv39
+{
+public:
+    Addr paddr()            { return pte.ppn << PageShift; }
+    void paddr(Addr addr)   { pte.ppn = addr >> PageShift; }
+
+    bool present()          { return pte.v; }
+    void present(bool p)    { pte.v = p ? 1 : 0; }
+
+    bool uncacheable()      { return true; }
+    void uncacheable(bool u){ }
+    
+    bool readonly()         { return !pte.w; }
+    void readonly(bool r)   { pte.w = r ? 0 : 1; }
+
+    bool read()             { return pte.r; }
+    void read(bool r)       { pte.r = r ? 1 : 0; } 
+    bool write()            { return pte.w; }
+    void write(bool w)      { pte.w = w ? 1 : 0; }
+    bool exec()             { return pte.x; }
+    void exec(bool x)       { pte.x = x ? 1 : 0; }
+
+    PTESv39 getPTE()        { return pte; }
+
+
+    void 
+    read(PortProxy &p, Addr table, Addr vaddr)
+    {
+        entryAddr = table; 
+        entryAddr += bits(vaddr, first, last) * sizeof(PTESv39);
+        pte = p.read<PTESv39>(entryAddr);
+    }
+
+    void 
+    reset(Addr _paddr, bool _present=true, bool _uncacheable=false, 
+        bool _readonly=false)
+    {
+        pte = 0; 
+        paddr(_paddr);
+        present(_present);
+        uncacheable(_uncacheable);
+        readonly(_readonly);
+        write(false);
+        read(false);
+        exec(false);
+        // std::cerr << "\treset for 0x" << std::hex << _paddr << std::dec << std::endl;
+    }
+
+    void
+    reset_leaf(Addr _paddr) {
+        pte = 0;
+        paddr(_paddr);
+        present(true);
+        read(true);
+        write(true);
+        // std::cerr << "\treset leaf for 0x" << std::hex << _paddr << std::dec << std::endl;
+
+    }
+
+    void
+    write(PortProxy &p)
+    {
+        p.write(entryAddr, pte);
+    }
+
+    static int 
+    tableSize()
+    {
+        // auto tableSize = 1 << ((first - last) + 4 - PageShift);
+        // std::cerr << "table size: " << tableSize << std::endl;   // print "1"
+        // return 1 << ((first - last) + 4 - PageShift);
+        return 1;
+    }
+
+protected:
+    PTESv39 pte;
+    Addr entryAddr;
+};
+
 
 struct TlbEntry;
 typedef Trie<Addr, TlbEntry> TlbEntryTrie;
@@ -98,9 +191,10 @@ struct TlbEntry : public Serializable
     // A sequence number to keep track of LRU.
     uint64_t lruSeq;
 
-    TlbEntry()
-        : paddr(0), vaddr(0), logBytes(0), pte(), lruSeq(0)
-    {}
+    TlbEntry();
+
+    TlbEntry(const Addr paddr, const Addr vaddr, const unsigned logBytes,
+        const uint16_t asid);
 
     // Return the page size in bytes
     Addr size() const

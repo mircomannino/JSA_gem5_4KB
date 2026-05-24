@@ -37,6 +37,7 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 import argparse
+from email.policy import default
 
 import m5
 from m5.defines import buildEnv
@@ -136,6 +137,12 @@ def addNoISAOptions(parser):
         help="type of memory to use",
     )
     parser.add_argument(
+        "--nvm-type",
+        default="NVM_2400_1x64",
+        choices=ObjectList.mem_list.get_names(),
+        help="type of nvm memory to use",
+    )
+    parser.add_argument(
         "--mem-channels", type=int, default=1, help="number of memory channels"
     )
     parser.add_argument(
@@ -152,6 +159,13 @@ def addNoISAOptions(parser):
         help="Specify the physical memory size (single memory)",
     )
     parser.add_argument(
+        "--nvm-size",
+        action="store",
+        type=str,
+        default="512MB",
+        help="Specify the physical NVM memory size (single memory)",
+    )
+    parser.add_argument(
         "--enable-dram-powerdown",
         action="store_true",
         help="Enable low-power states in DRAMInterface",
@@ -161,6 +175,11 @@ def addNoISAOptions(parser):
         type=int,
         default=0,
         help="Memory channels interleave",
+    )
+    parser.add_argument(
+        "--hybrid-mem",
+        action='store_true',
+        help="Enable the use of two memory technologies"
     )
 
     parser.add_argument("--memchecker", action="store_true")
@@ -178,21 +197,52 @@ def addNoISAOptions(parser):
     )
     parser.add_argument("--caches", action="store_true")
     parser.add_argument("--l2cache", action="store_true")
+    parser.add_argument("--l3cache", action="store_true")
     parser.add_argument("--num-dirs", type=int, default=1)
     parser.add_argument("--num-l2caches", type=int, default=1)
     parser.add_argument("--num-l3caches", type=int, default=1)
     parser.add_argument("--l1d_size", type=str, default="64kB")
     parser.add_argument("--l1i_size", type=str, default="32kB")
     parser.add_argument("--l2_size", type=str, default="2MB")
-    parser.add_argument("--l3_size", type=str, default="16MB")
+    parser.add_argument("--l3_size", type=str, default="32MB")
     parser.add_argument("--l1d_assoc", type=int, default=2)
     parser.add_argument("--l1i_assoc", type=int, default=2)
     parser.add_argument("--l2_assoc", type=int, default=8)
     parser.add_argument("--l3_assoc", type=int, default=16)
+    parser.add_argument("--l3_lat", type=int, default=30)
     parser.add_argument("--cacheline_size", type=int, default=64)
 
     # Enable Ruby
     parser.add_argument("--ruby", action="store_true")
+
+    # MMU and virtual memory options
+    parser.add_argument("--use-arch-pt", default=False, action='store_true',
+                        help="Use architecture dependent page table \
+                            (only riscv and x86")
+    parser.add_argument("--dtb_size",   type=int, default=64) 
+    parser.add_argument("--dtb_lat", type=int, default=2,
+                        help="Numebr of cycles for d-tlb access (default: 2)")
+    parser.add_argument("--itb_size",   type=int, default=64)
+    parser.add_argument("--itb_lat", type=int, default=2,
+                        help="Numebr of cycles for i-tlb access (default: 2)")
+    parser.add_argument("--tlb-4kb-size", type=int, default=64)
+    parser.add_argument('--no-stb', action='store_true')
+    parser.add_argument('--stb-size', type=int, default=1024)
+    parser.add_argument('--stb-lat', type=int, default=5)
+    parser.add_argument('--transcache-lat', type=int, default=3)
+    parser.add_argument('--transcache-l1-size', type=int, default=32)
+    parser.add_argument('--transcache-l2-size', type=int, default=32)
+
+    # Fragmentation options
+    parser.add_argument('--fragment', action='store_true')
+    parser.add_argument('--frag-count-th', type=int, default=1000000)
+    parser.add_argument('--n-pages', type=int, default=0)
+    parser.add_argument('--frag-perc', type=float, default=0.0)
+
+    # LSUnit options
+    parser.add_argument('--sq-size', type=int, default=32,
+                        help='N. of entries in the store queue. default=32')
+
 
     # Run duration options
     parser.add_argument(
@@ -231,6 +281,240 @@ def addNoISAOptions(parser):
         "sets max_insts_all_threads for cpus 0, 1, 3, 5 and 7 "
         "Direct parameters of the root object are not accessible, "
         "only parameters of its children.",
+    )
+
+def addIASOptions(parser):
+    parser.add_argument(
+        "--ias-unit", 
+        action="store_true",
+        help="Enable the use of IAS Unit"
+    )
+    parser.add_argument(
+        "--latency-req",
+        type=int,
+        default=0,  
+        help="Cycles to send requests to memory. default=0"
+    )
+    parser.add_argument(
+        "--latency-resp",
+        type=int,
+        default=0,
+        help="Cycles to send requests to cache. default=0"
+    )
+    parser.add_argument(
+        "--latency-mem-acc",
+        type=int,
+        default=0,
+        help="Cycles for a single memory access. default=0"
+    )
+
+    # Address translation options
+    parser.add_argument(
+        '--ias-page-shift',
+        type=int,
+        default=12,
+        help="Page shift for physical page allocation. default=12 (4KB pages)"
+    )
+
+    # TLB options
+    parser.add_argument(
+        "--ias-use-tlb",
+        action='store_true',
+        help="Flag to enable IASUnit 1-level TLB"
+    )
+    parser.add_argument(
+        "--ias-use-stlb",
+        action='store_true',
+        help="Flag to enable IASUnit 2-level TLB"
+    )
+    parser.add_argument(
+        "--ias-itlb-size",
+        type=int,
+        default=128,
+        help="Size of I-TLB. default=128"
+    )
+    parser.add_argument(
+        "--ias-dtlb-size",
+        type=int,
+        default=128,
+        help="Size of D-TLB. default=128"
+    )
+    parser.add_argument(
+        "--ias-stlb-size",
+        type=int,
+        default=2048,
+        help="Size of S-TLB. default=2048"
+    )
+    parser.add_argument(
+        "--ias-tlb-lat",
+        type=int,
+        default=3,
+        help="Cycles to access IAS Unit TLB L1. default=3"
+    )
+    parser.add_argument(
+        "--ias-stlb-lat",
+        type=int,
+        default=5,
+        help="Cycles to access IAS Unit TLB L2. default=5"
+    )
+    parser.add_argument(
+        '--ias-tlb-assoc',
+        type=int,
+        default=1,
+        help="Associativity of I/D-TLB. default=1"
+    )
+    parser.add_argument(
+        '--ias-stlb-assoc',
+        type=int,
+        default=1,
+        help="Associativity of S-TLB. default=1"
+    )
+
+    # Translation cache options
+    parser.add_argument(
+        "--ias-use-tc",
+        action='store_true',
+        help="Flag to enbale IASUnit Translation cache"
+    )
+    parser.add_argument(
+        "--ias-tc-size",
+        type=int,
+        default="32",
+        help="Size of IASUnit translation cache. default: 32"
+    )
+    parser.add_argument(
+        "--ias-tc-lat",
+        type=int,
+        default=1,
+        help="Access latency of IASUnit Translation cache"
+    )
+    parser.add_argument(
+        '--ias-tc-assoc',
+        type=int,
+        default=1,
+        help="Associativity of IASUnit Translation cache. default=1"
+    )
+
+    # Pagewalker cache options
+    parser.add_argument(
+        "--ias-use-pwc",
+        action='store_true',
+        help="Flag to enable IASUnit Pagewalker cache"
+    )
+    parser.add_argument(
+        "--ias-pwc-size",
+        type=str,
+        default="8kB",
+        help="Size of Pagewalker cache. default=8kB"
+    )
+    parser.add_argument(
+        "--ias-pwc-lat",
+        type=int,
+        default=0,
+        help="Access latency of IASUnit Pagewalker cache."
+    )
+    parser.add_argument(
+        '--ias-pwc-assoc',
+        type=int,
+        default=1,
+        help="Associativity of IASUnit Pagewalker cache. default=1"
+    )
+
+    # Physical memory options
+    parser.add_argument(
+        "--phys-mem-size-0",
+        default=None,
+        help="Size of physical memory (primary) when IASUnit is used. Default: nvm-size"
+    )
+    parser.add_argument(
+        "--phys-mem-size-1",
+        default=None,
+        help="Size of physical memory (secondary) when IASUnit is used. Default: mem-size"
+    )
+
+    # Optimization flag
+    parser.add_argument(
+        "--ias-unit-opt",
+        action='store_true',
+        help='enable optimization in IAS unit and host architecture'
+    )
+
+    # Hybrid memory
+    parser.add_argument(
+        "--hybrid-migration-policy",
+        default='threshold',
+        choices=['all', 'threshold', 'rbl'],
+        help="Migration policy for hybrid memories"
+    )
+    parser.add_argument(
+        "--hybrid-memory-organization",
+        default='devas',
+        choices=['hierarchy', 'flat', 'devas'],
+        help="Memory organization for hybrid memories"
+    )
+    parser.add_argument(
+        "--migration-threshold",
+        type=int,
+        default=50,
+        help="Threshold for migrating page (THRESHOLD migration policy)"
+    )
+    parser.add_argument(
+        "--use-adaptive-migration-threshold",
+        action='store_true',
+        help="Enable adaptive migration threshold"
+    )
+    parser.add_argument(
+        "--migration-reset-period",
+        type=int,
+        default=10**7,
+        help="Period (cycles) of reset for migration counters"
+    )
+    parser.add_argument(
+        "--free-migration",
+        action='store_true',
+        help="Enable zero-latency migration. It should only be used for debug"
+    )
+    parser.add_argument(
+        "--max-number-migrations",
+        type=int,
+        default=-1,
+        help="Maximum number of migrations. Ignored if -1 (default value)"
+    )
+    parser.add_argument(
+        "--tag-store-lat",
+        type=int,
+        default=0,
+        help="Latency of tag store to check migrations"
+    )
+    parser.add_argument(
+        "--tag-store-assoc",
+        type=int,
+        default=8,
+        help="Associativity of tag store to check migration"
+    )
+    parser.add_argument(
+        "--page-counters-lat",
+        type=int,
+        default=0,
+        help="Latency of page counters access to update page migration stats"
+    )
+    parser.add_argument(
+        "--migration-table-lat",
+        type=int,
+        default=0,
+        help="Latency of migration table access"
+    )
+    parser.add_argument(
+        "--migration-table-size",
+        type=str,
+        default="256kB",
+        help="Size of migration table (only for FLAT memory organization). default: 256kB"
+    )
+    parser.add_argument(
+        '--os-rmap-lat',
+        type=int,
+        default=4000,
+        help="OS reverse mapping latency. default: 4000"
     )
 
 

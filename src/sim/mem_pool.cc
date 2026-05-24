@@ -144,14 +144,36 @@ MemPool::unserialize(CheckpointIn &cp)
 void
 MemPools::populate(const AddrRangeList &memories)
 {
-    for (const auto &mem : memories)
+    for (const auto &mem : memories) {
         pools.emplace_back(pageShift, mem.start(), mem.end());
+        std::cerr << "Populating mem into mem_pool: ";
+        std::cerr << mem.start() << " - " << mem.end() << std::endl;
+    }
+
 }
 
+// Addr
+// MemPools::allocPhysPages(int npages, int pool_id)
+// {
+//     return pools[pool_id].allocate(npages);
+// }
+
+/*
+ * Alternative AllocPhysPages used with hybrid memory configurations
+ * In this case, after a pages allocation request, the pages will be allcated
+ * in every available memory pools.
+ * The return address is the same of the original method: the address of the 
+ * first page of the first memory pool.
+*/
 Addr
 MemPools::allocPhysPages(int npages, int pool_id)
 {
-    return pools[pool_id].allocate(npages);
+    const Addr primary_mem_page = pools[pool_id].allocate(npages);
+    for(auto i = 1; i < pools.size(); i++) {
+        const Addr secondary_mem_page = pools[i].allocate(npages);
+        // std::cerr << "Page allocation. pool_0: 0x" << std::hex << primary_mem_page << ", pool_1: " << secondary_mem_page << std::dec << std::endl;
+    }
+    return primary_mem_page;
 }
 
 Addr

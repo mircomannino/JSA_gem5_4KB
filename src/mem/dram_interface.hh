@@ -64,7 +64,7 @@ namespace memory
  */
 class DRAMInterface : public MemInterface
 {
-  private:
+  public:
     /**
      * Simple structure to hold the values needed to keep track of
      * commands for DRAMPower
@@ -612,6 +612,9 @@ class DRAMInterface : public MemInterface
         // Number of bytes transferred to/from DRAM
         statistics::Scalar bytesRead;
         statistics::Scalar bytesWritten;
+        // Number of bytes transferred to/from DRAM during row-buffer hit
+        statistics::Scalar rowBufferBytesRead;
+        statistics::Scalar rowBufferBytesWritten;
 
         // Average bandwidth
         statistics::Formula avgRdBW;

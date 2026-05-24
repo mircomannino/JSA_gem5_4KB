@@ -54,6 +54,8 @@
 #include "sim/process.hh"
 #include "sim/system.hh"
 
+#include "arch/riscv/page_size.hh"
+
 namespace gem5
 {
 
@@ -72,8 +74,11 @@ buildKey(Addr vpn, uint16_t asid)
 
 TLB::TLB(const Params &p) :
     BaseTLB(p), size(p.size), tlb(size),
-    lruSeq(0), stats(this), pma(p.pma_checker),
-    pmp(p.pmp)
+    lruSeq(0), access_latency(p.access_latency), stats(this), 
+    pma(p.pma_checker), pmp(p.pmp),
+    translationCache(new TranslationCache(
+        p.transcache_l1_size, p.transcache_l2_size)),
+    transcacheLatency(p.transcache_latency)
 {
     for (size_t x = 0; x < size; x++) {
         tlb[x].trieHandle = NULL;
@@ -108,6 +113,7 @@ TLB::evictLRU()
 TlbEntry *
 TLB::lookup(Addr vpn, uint16_t asid, BaseMMU::Mode mode, bool hidden)
 {
+    DPRINTF(TLBVerbose, "building the key for TLB lookup\n");
     TlbEntry *entry = trie.lookup(buildKey(vpn, asid));
 
     if (!hidden) {
@@ -263,13 +269,14 @@ TLB::createPagefault(Addr vaddr, BaseMMU::Mode mode)
         code = ExceptionCode::STORE_PAGE;
     else
         code = ExceptionCode::INST_PAGE;
-    return std::make_shared<AddressFault>(vaddr, code);
+    // return std::make_shared<AddressFault>(vaddr, code);
+    return std::make_shared<GenericPageTableFault>(vaddr);
 }
 
 Addr
 TLB::translateWithTLB(Addr vaddr, uint16_t asid, BaseMMU::Mode mode)
 {
-    TlbEntry *e = lookup(vaddr, asid, mode, false);
+    TlbEntry *e = lookup(vaddr, asid, mode, true);
     assert(e != nullptr);
     return e->paddr << PageShift | (vaddr & mask(e->logBytes));
 }
@@ -322,6 +329,139 @@ TLB::doTranslate(const RequestPtr &req, ThreadContext *tc,
     return NoFault;
 }
 
+Fault
+TLB::doTranslateSE(const RequestPtr &req, ThreadContext *tc,
+                 BaseMMU::Translation *translation, BaseMMU::Mode mode,
+                 bool &delayed)
+{
+    delayed = false;
+    Process *p = tc->getProcessPtr(); 
+
+    Addr vaddr = Addr(sext<VADDR_BITS>(req->getVaddr()));
+    SATP satp = tc->readMiscReg(MISCREG_SATP);
+
+    TlbEntry *e = lookup(vaddr, satp.asid, mode, false);
+    uint32_t memAccesses = 0;
+    if (!e) {
+        if (_nextLevel) {
+            delayed = true;
+            return static_cast<TLB*>(_nextLevel)->doTranslateSELevel2(
+                req, tc, translation, mode, delayed, this
+            );
+        }
+
+        Fault fault = walker->start(tc, translation, req, mode);
+        if (translation != nullptr || fault != NoFault) {
+            // This gets ignored in atomic mode.
+            delayed = true;
+            return fault;
+        }
+        e = lookup(vaddr, satp.asid, mode, true);
+        assert(e != nullptr);
+        memAccesses = 2;
+    }
+    updateMemAccessesStats(memAccesses);
+
+    STATUS status = tc->readMiscReg(MISCREG_STATUS);
+    PrivilegeMode pmode = getMemPriv(tc, mode);
+    // Fault fault = checkPermissions(status, pmode, vaddr, mode, e->pte);
+    Fault fault = NoFault;
+    if (fault != NoFault) {
+        // if we want to write and it isn't writable, do a page table walk
+        // again to update the dirty flag.
+        if (mode == BaseMMU::Write && !e->pte.w) {
+            DPRINTF(TLB, "Dirty bit not set, repeating PT walk\n");
+            fault = walker->start(tc, translation, req, mode);
+            if (translation != nullptr || fault != NoFault) {
+                delayed = true;
+                return fault;
+            }
+        }
+        if (fault != NoFault)
+            return fault;
+    }
+
+    Addr paddr = e->paddr << PageShift | (vaddr & mask(e->logBytes));
+    DPRINTF(TLBVerbose, "translate(vpn=%#x, asid=%#x): %#x\n",
+            vaddr, satp.asid, paddr);
+    req->setPaddr(paddr);
+
+    return NoFault;
+}
+
+Fault
+TLB::doTranslateSELevel2(const RequestPtr &req, 
+                ThreadContext *tc, BaseMMU::Translation *translation, 
+                BaseMMU::Mode mode, bool &delayed, TLB* _prevLevel)
+{
+    delayed = false;
+    Process *p = tc->getProcessPtr(); 
+
+    Addr vaddr = Addr(sext<VADDR_BITS>(req->getVaddr()));
+    SATP satp = tc->readMiscReg(MISCREG_SATP);
+
+    TlbEntry *e = lookup(vaddr, satp.asid, mode, false);
+    uint32_t memAccesses = 0;
+    if (!e) {
+        // Lookup translation cache
+        Fault fault;
+        PTESv39 pteIntermediate;
+        if (translationCache->lookup(vaddr, pteIntermediate, memAccesses)) {
+            // memAccesses  level
+            // 2            1
+            // 1            0
+            uint32_t levelIntermediate = memAccesses - 1;
+            DPRINTF(TLBVerbose, "Skipping PW. start from level: %d. starting pte %#x\n", levelIntermediate, pteIntermediate);
+            fault = walker->start(tc, translation, req, mode, 
+                &levelIntermediate, &pteIntermediate);
+        } else {
+            fault = walker->start(tc, translation, req, mode);
+        }
+        updateMemAccessesStats(memAccesses);
+
+
+        if (translation != nullptr || fault != NoFault) {
+            // This gets ignored in atomic mode.
+            delayed = true;
+            return fault;
+        }
+        e = lookup(vaddr, satp.asid, mode, true);
+        assert(e != nullptr);
+    }
+    updateMemAccessesStats(memAccesses);
+
+    // Insert etry in previous TLB level
+    DPRINTF(TLB, "Insert %#x in the previous TLB level\n", e->vaddr);
+    _prevLevel->insert(e->vaddr, *e);
+
+    STATUS status = tc->readMiscReg(MISCREG_STATUS);
+    PrivilegeMode pmode = getMemPriv(tc, mode);
+    // Fault fault = checkPermissions(status, pmode, vaddr, mode, e->pte);
+    Fault fault = NoFault;
+    if (fault != NoFault) {
+        // if we want to write and it isn't writable, do a page table walk
+        // again to update the dirty flag.
+        if (mode == BaseMMU::Write && !e->pte.w) {
+            DPRINTF(TLB, "Dirty bit not set, repeating PT walk\n");
+            fault = walker->start(tc, translation, req, mode);
+            if (translation != nullptr || fault != NoFault) {
+                delayed = true;
+                return fault;
+            }
+        }
+        if (fault != NoFault)
+            return fault;
+    }
+
+    Addr paddr = e->paddr << PageShift | (vaddr & mask(e->logBytes));
+    DPRINTF(TLBVerbose, "translate(vpn=%#x, asid=%#x): %#x\n",
+            vaddr, satp.asid, paddr);
+    req->setPaddr(paddr);
+
+    return NoFault;
+}
+
+
 PrivilegeMode
 TLB::getMemPriv(ThreadContext *tc, BaseMMU::Mode mode)
 {
@@ -339,6 +479,7 @@ TLB::translate(const RequestPtr &req, ThreadContext *tc,
 {
     delayed = false;
 
+    // FS mode
     if (FullSystem) {
         PrivilegeMode pmode = getMemPriv(tc, mode);
         SATP satp = tc->readMiscReg(MISCREG_SATP);
@@ -358,7 +499,7 @@ TLB::translate(const RequestPtr &req, ThreadContext *tc,
 
         // according to the RISC-V tests, negative physical addresses trigger
         // an illegal address exception.
-        // TODO where is that written in the manual?
+        // @TODO check in the manual
         if (!delayed && fault == NoFault && bits(req->getPaddr(), 63)) {
             ExceptionCode code;
             if (mode == BaseMMU::Read)
@@ -380,25 +521,78 @@ TLB::translate(const RequestPtr &req, ThreadContext *tc,
         }
 
         return fault;
-    } else {
-        // In the O3 CPU model, sometimes a memory access will be speculatively
-        // executed along a branch that will end up not being taken where the
-        // address is invalid.  In that case, return a fault rather than trying
-        // to translate it (which will cause a panic).  Since RISC-V allows
-        // unaligned memory accesses, this should only happen if the request's
-        // length is long enough to wrap around from the end of the memory to
-        // the start.
-        assert(req->getSize() > 0);
-        if (req->getVaddr() + req->getSize() - 1 < req->getVaddr())
-            return std::make_shared<GenericPageTableFault>(req->getVaddr());
+    } 
+    // SE mode
+    else {
+        Process *p = tc->getProcessPtr(); 
+        if (!p->useArchPT) {
+            /* No page walk*/
+            // In the O3 CPU model, sometimes a memory access will be speculatively
+            // executed along a branch that will end up not being taken where the
+            // address is invalid.  In that case, return a fault rather than trying
+            // to translate it (which will cause a panic).  Since RISC-V allows
+            // unaligned memory accesses, this should only happen if the request's
+            // length is long enough to wrap around from the end of the memory to
+            // the start.
+            assert(req->getSize() > 0);
+            if (req->getVaddr() + req->getSize() - 1 < req->getVaddr())
+                return std::make_shared<GenericPageTableFault>(req->getVaddr());
 
-        Process * p = tc->getProcessPtr();
+            Process * p = tc->getProcessPtr();
 
-        Fault fault = p->pTable->translate(req);
-        if (fault != NoFault)
+            Fault fault = p->pTable->translate(req);
+            if (fault != NoFault)
+                return fault;
+
+            return NoFault;
+        }
+        else {
+            /* SE page walk */
+            PrivilegeMode pmode = getMemPriv(tc, mode);
+            SATP satp = tc->readMiscReg(MISCREG_SATP);
+            if (pmode == PrivilegeMode::PRV_M || satp.mode == AddrXlateMode::BARE)
+                req->setFlags(Request::PHYSICAL);
+
+            Fault fault;
+            if (req->getFlags() & Request::PHYSICAL) {
+                /**
+                    * we simply set the virtual address to physical address
+                    */
+                req->setPaddr(req->getVaddr());
+                fault = NoFault;
+            } else {
+                fault = doTranslateSE(req, tc, translation, mode, delayed);
+            }
+
+            // according to the RISC-V tests, negative physical addresses trigger
+            // an illegal address exception.
+            // @TODO check in the manual
+            if (!delayed && fault == NoFault && bits(req->getPaddr(), 63)) {
+                ExceptionCode code;
+                if (mode == BaseMMU::Read)
+                    code = ExceptionCode::LOAD_ACCESS;
+                else if (mode == BaseMMU::Write)
+                    code = ExceptionCode::STORE_ACCESS;
+                else
+                    code = ExceptionCode::INST_ACCESS;
+                // fault = std::make_shared<AddressFault>(req->getVaddr(), code);
+                fault = std::make_shared<GenericPageTableFault>(req->getVaddr());
+            }
+
+            
+
+            if (!delayed && fault == NoFault) {
+                pma->check(req);
+
+                // do pmp check if any checking condition is met.
+                // timingFault will be NoFault if pmp checks are
+                // passed, otherwise an address fault will be returned.
+                fault = pmp->pmpCheck(req, mode, pmode, tc);
+            }
+
+
             return fault;
-
-        return NoFault;
+        }
     }
 }
 
@@ -419,8 +613,10 @@ TLB::translateTiming(const RequestPtr &req, ThreadContext *tc,
     Fault fault = translate(req, tc, translation, mode, delayed);
     if (!delayed)
         translation->finish(fault, req, tc, mode);
-    else
+    else {
+        DPRINTF(TLB, "%#x Marking as delayed\n\n", req->getVaddr());
         translation->markDelayed();
+    }
 }
 
 Fault
@@ -430,13 +626,18 @@ TLB::translateFunctional(const RequestPtr &req, ThreadContext *tc,
     const Addr vaddr = req->getVaddr();
     Addr paddr = vaddr;
 
-    if (FullSystem) {
+    if (FullSystem || tc->getProcessPtr()->useArchPT) {
         MMU *mmu = static_cast<MMU *>(tc->getMMUPtr());
 
         PrivilegeMode pmode = mmu->getMemPriv(tc, mode);
         SATP satp = tc->readMiscReg(MISCREG_SATP);
-        if (pmode != PrivilegeMode::PRV_M &&
-            satp.mode != AddrXlateMode::BARE) {
+
+        // @TODO: Update at initialization
+        pmode = PrivilegeMode::PRV_S;
+        satp.mode = AddrXlateMode::SV39;
+
+        if ((pmode != PrivilegeMode::PRV_M &&
+            satp.mode != AddrXlateMode::BARE) || tc->getProcessPtr()->useArchPT) {
             Walker *walker = mmu->getDataWalker();
             unsigned logBytes;
             Fault fault = walker->startFunctional(
@@ -516,6 +717,16 @@ TLB::unserialize(CheckpointIn &cp)
     }
 }
 
+void
+TLB::updateMemAccessesStats(const uint32_t memAccesses)
+{
+    if (memAccesses == 0) { stats.memAccess_0++; return; }
+    if (memAccesses == 1) { stats.memAccess_1++; return; }
+    if (memAccesses == 2) { stats.memAccess_2++; return; }
+    if (memAccesses == 3) { stats.memAccess_3++; return; }
+    fatal("Invalid number of memory accesses\n");
+}
+
 TLB::TlbStats::TlbStats(statistics::Group *parent)
   : statistics::Group(parent),
     ADD_STAT(readHits, statistics::units::Count::get(), "read hits"),
@@ -530,7 +741,11 @@ TLB::TlbStats::TlbStats(statistics::Group *parent)
              "Total TLB (read and write) misses", readMisses + writeMisses),
     ADD_STAT(accesses, statistics::units::Count::get(),
              "Total TLB (read and write) accesses",
-             readAccesses + writeAccesses)
+             readAccesses + writeAccesses),
+    ADD_STAT(memAccess_0, statistics::units::Count::get(), "0 mem accesses"),
+    ADD_STAT(memAccess_1, statistics::units::Count::get(), "1 mem accesses"),
+    ADD_STAT(memAccess_2, statistics::units::Count::get(), "2 mem accesses"),
+    ADD_STAT(memAccess_3, statistics::units::Count::get(), "3 mem accesses")
 {
 }
 

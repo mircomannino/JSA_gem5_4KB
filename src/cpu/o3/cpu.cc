@@ -114,6 +114,9 @@ CPU::CPU(const BaseO3CPUParams &params)
       globalSeqNum(1),
       system(params.system),
       lastRunningCycle(curCycle()),
+
+      iasUnit(params.ias_unit),
+
       cpuStats(this)
 {
     fatal_if(FullSystem && params.numThreads > 1,
@@ -298,6 +301,11 @@ CPU::CPU(const BaseO3CPUParams &params)
     if (!params.switched_out && interrupts.empty()) {
         fatal("O3CPU %s has no interrupt controller.\n"
               "Ensure createInterruptController() is called.\n", name());
+    }
+
+    // Connect to IASUnit
+    if (iasUnit) {
+        iasUnit->setCPU(this);
     }
 }
 

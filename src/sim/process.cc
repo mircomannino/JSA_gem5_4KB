@@ -330,7 +330,7 @@ Process::allocateMem(Addr vaddr, int64_t size, bool clobber)
     if (!clobber) {
         const EmulationPageTable::Entry *pte = pTable->lookup(page_addr);
         if (pte) {
-            warn("Process::allocateMem: addr %#x already mapped\n", vaddr);
+            // warn("Process::allocateMem: addr %#x already mapped\n", vaddr);
             return;
         }
     }

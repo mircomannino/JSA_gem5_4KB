@@ -62,3 +62,13 @@ class RiscvTLB(BaseTLB):
     # Grab the pma_checker from the MMU
     pma_checker = Param.PMAChecker(Parent.any, "PMA Checker")
     pmp = Param.PMP(Parent.any, "Physical Memory Protection Unit")
+
+	# TLB access latency
+    access_latency = Param.Cycles(1, "Number of cycles to access the TLB")
+
+
+    # Translation cache options
+    transcache_latency = Param.Cycles(3, "N. cycles to access trans. cache")
+    transcache_l1_size = Param.UInt64(32, "Translation cache n. of L1 entries")
+    transcache_l2_size = Param.UInt64(32, "Translation cache n. of L2 entries")
+	

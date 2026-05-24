@@ -45,6 +45,9 @@
 #include "params/RiscvTLB.hh"
 #include "sim/sim_object.hh"
 
+#include "arch/riscv/translation_cache.hh"
+
+
 namespace gem5
 {
 
@@ -67,6 +70,8 @@ class TLB : public BaseTLB
     EntryList freeList;         // free entries
     uint64_t lruSeq;
 
+    Cycles access_latency;      // Number of cycles to access the tlb
+
     Walker *walker;
 
     struct TlbStats : public statistics::Group
@@ -83,6 +88,11 @@ class TLB : public BaseTLB
         statistics::Formula hits;
         statistics::Formula misses;
         statistics::Formula accesses;
+
+        statistics::Scalar memAccess_0;
+        statistics::Scalar memAccess_1;
+        statistics::Scalar memAccess_2;
+        statistics::Scalar memAccess_3;
     } stats;
 
   public:
@@ -94,6 +104,8 @@ class TLB : public BaseTLB
     TLB(const Params &p);
 
     Walker *getWalker();
+
+    Cycles getAccessLatency() const { return access_latency; }
 
     void takeOverFrom(BaseTLB *old) override {}
 
@@ -147,8 +159,25 @@ class TLB : public BaseTLB
                     BaseMMU::Translation *translation, BaseMMU::Mode mode,
                     bool &delayed);
     Fault doTranslate(const RequestPtr &req, ThreadContext *tc,
-                      BaseMMU::Translation *translation, BaseMMU::Mode mode,
-                      bool &delayed);
+                    BaseMMU::Translation *translation, BaseMMU::Mode mode,
+                    bool &delayed);
+                    
+    Fault doTranslateSE(const RequestPtr &req, 
+                    ThreadContext *tc, BaseMMU::Translation *translation, 
+                    BaseMMU::Mode mode, bool &delayed);
+
+    Fault doTranslateSELevel2(const RequestPtr &req, 
+                    ThreadContext *tc, BaseMMU::Translation *translation, 
+                    BaseMMU::Mode mode, bool &delayed, TLB *_prevlevel);
+    
+    // Translation Cache
+    TranslationCache *translationCache;
+    Cycles transcacheLatency;
+
+    void updateMemAccessesStats(const uint32_t memAccesses);
+  
+  public:
+    TranslationCache* getTranslationCachePtr() { return translationCache; }
 };
 
 } // namespace RiscvISA

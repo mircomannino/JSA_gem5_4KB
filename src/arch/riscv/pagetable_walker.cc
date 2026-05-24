@@ -71,7 +71,9 @@ namespace RiscvISA {
 
 Fault
 Walker::start(ThreadContext * _tc, BaseMMU::Translation *_translation,
-              const RequestPtr &_req, BaseMMU::Mode _mode)
+              const RequestPtr &_req, BaseMMU::Mode _mode,
+              uint32_t *level_, PTESv39 *pte_, uint64_t *latency)
+
 {
     // TODO: in timing mode, instead of blocking when there are other
     // outstanding requests, see if this request can be coalesced with
@@ -85,7 +87,7 @@ Walker::start(ThreadContext * _tc, BaseMMU::Translation *_translation,
         return NoFault;
     } else {
         currStates.push_back(newState);
-        Fault fault = newState->startWalk();
+        Fault fault = newState->startWalk(level_, pte_);
         if (!newState->isTiming()) {
             currStates.pop_front();
             delete newState;
@@ -192,6 +194,9 @@ Walker::WalkerState::initState(ThreadContext * _tc,
     status = tc->readMiscReg(MISCREG_STATUS);
     pmode = walker->tlb->getMemPriv(tc, mode);
     satp = tc->readMiscReg(MISCREG_SATP);
+
+    satp.mode = AddrXlateMode::SV39;
+
     assert(satp.mode == AddrXlateMode::SV39);
 }
 
@@ -233,12 +238,12 @@ Walker::startWalkWrapper()
 }
 
 Fault
-Walker::WalkerState::startWalk()
+Walker::WalkerState::startWalk(uint32_t* level_, PTESv39* pte_)
 {
     Fault fault = NoFault;
     assert(!started);
     started = true;
-    setupWalk(req->getVaddr());
+    setupWalk(req->getVaddr(), level_, pte_);
     if (timing) {
         nextState = state;
         state = Waiting;
@@ -308,10 +313,18 @@ Walker::WalkerState::stepWalk(PacketPtr &write)
     fault = walker->pmp->pmpCheck(read->req, BaseMMU::Read,
                     RiscvISA::PrivilegeMode::PRV_S, tc, entry.vaddr);
 
+    // Hack: It should be done during init.
+    //       See el p_type (PT_LOAD) in elf object (p_flags)
+    //       ElfObject::handleLoadableSegment()
+    //          bool executable = phdr.p_flags & PF_X
+    if (level==0 and mode==BaseMMU::Execute) {
+        pte.x = 1;
+    }
+
     if (fault == NoFault) {
         // step 3:
         if (!pte.v || (!pte.r && pte.w)) {
-            doEndWalk = true;
+            doEndWalk = true;  
             DPRINTF(PageTableWalker, "PTE invalid, raising PF\n");
             fault = pageFault(pte.v);
         }
@@ -388,6 +401,12 @@ Walker::WalkerState::stepWalk(PacketPtr &write)
                     Addr idx = (entry.vaddr >> shift) & LEVEL_MASK;
                     nextRead = (pte.ppn << PageShift) + (idx * sizeof(pte));
                     nextState = Translate;
+                    // Update translation cache
+                    if (!functional) {
+                        DPRINTF(PageTableWalker, "Insert in translationCache. PTE: %#x\n", pte);
+                        walker->tlb->getTranslationCachePtr()->insert(entry.vaddr, 
+                            (level+1), pte);
+                    }
                 }
             }
         }
@@ -449,14 +468,26 @@ Walker::WalkerState::endWalk()
 }
 
 void
-Walker::WalkerState::setupWalk(Addr vaddr)
+Walker::WalkerState::setupWalk(Addr vaddr, uint32_t* level_, PTESv39 *pte_)
 {
     vaddr = Addr(sext<VADDR_BITS>(vaddr));
 
-    Addr shift = PageShift + LEVEL_BITS * 2;
-    Addr idx = (vaddr >> shift) & LEVEL_MASK;
-    Addr topAddr = (satp.ppn << PageShift) + (idx * sizeof(PTESv39));
-    level = 2;
+    Addr topAddr;
+
+    if (pte_ == nullptr) {
+        level = 2;
+        Addr shift = PageShift + LEVEL_BITS * level;
+        Addr idx = (vaddr >> shift) & LEVEL_MASK;
+        topAddr = (satp.ppn << PageShift) + (idx * sizeof(PTESv39));
+    } else {
+        assert(level_);
+        assert(pte_);
+        level = *level_;
+        *pteIntermediate = *pte_;
+        Addr shift = PageShift + LEVEL_BITS * level;
+        Addr idx = (vaddr >> shift) & LEVEL_MASK;
+        topAddr = (pteIntermediate->ppn << PageShift) + (idx * sizeof(PTESv39));
+    }
 
     DPRINTF(PageTableWalker, "Performing table walk for address %#x\n", vaddr);
     DPRINTF(PageTableWalker, "Loading level%d PTE from %#x\n", level, topAddr);
@@ -616,8 +647,9 @@ Walker::WalkerState::retry()
 Fault
 Walker::WalkerState::pageFault(bool present)
 {
-    DPRINTF(PageTableWalker, "Raising page fault.\n");
-    return walker->tlb->createPagefault(entry.vaddr, mode);
+    DPRINTF(PageTableWalker, "Raising page fault for %#x.\n", entry.vaddr);
+    const Addr newVaddr = Addr(sext<VADDR_BITS>(entry.vaddr));
+    return walker->tlb->createPagefault(newVaddr, mode);
 }
 
 } // namespace RiscvISA

@@ -43,6 +43,8 @@ from os.path import join as joinpath
 
 from common import CpuConfig
 from common import ObjectList
+from common import CacheConfig
+from common import MMUConfig
 
 import m5
 from m5.defines import buildEnv
@@ -512,6 +514,14 @@ def run(options, root, testsys, cpu_class):
             cpu_class(switched_out=True, cpu_id=(i)) for i in range(np)
         ]
 
+        # Configure switch_cpus with the input args only if not standard 
+        # switch is used. If standard switch is used, there will be later 
+        # the configuration of both MMU and cache
+        if not options.standard_switch:
+            MMUConfig.config_mmu(switch_cpus, testsys, options)
+            CacheConfig.config_cache_switch_cpus(switch_cpus, testsys, options) 
+
+
         for i in range(np):
             if options.fast_forward:
                 testsys.cpu[i].max_insts_any_thread = int(options.fast_forward)
@@ -588,9 +598,21 @@ def run(options, root, testsys, cpu_class):
         switch_cpus = [
             TimingSimpleCPU(switched_out=True, cpu_id=(i)) for i in range(np)
         ]
+        MMUConfig.config_mmu(switch_cpus, testsys, options)
+        CacheConfig.config_cache_switch_cpus(switch_cpus, testsys, options)
+
         switch_cpus_1 = [
             DerivO3CPU(switched_out=True, cpu_id=(i)) for i in range(np)
         ]
+        MMUConfig.config_mmu(switch_cpus_1, testsys, options)
+        CacheConfig.config_cache_switch_cpus(switch_cpus_1, testsys, options)
+        # Connect the O3 cpu to IAS Unit
+        if (options.ias_unit):
+            switch_cpus_1[0].ias_unit = testsys.ias_unit
+
+        for o3cpu in switch_cpus_1:
+            o3cpu.SQEntries = options.sq_size                                      # TODO: Add comments
+
 
         for i in range(np):
             switch_cpus[i].system = testsys
@@ -762,6 +784,9 @@ def run(options, root, testsys, cpu_class):
                 "Simulation ends instruction count:%d"
                 % (testsys.switch_cpus_1[0].max_insts_any_thread)
             )
+            print("Resetting stats")
+            m5.stats.reset()
+
             m5.switchCpus(testsys, switch_cpu_list1)
 
     # If we're taking and restoring checkpoints, use checkpoint_dir

@@ -77,6 +77,7 @@ MemCtrl::MemCtrl(const MemCtrlParams &p) :
     backendLatency(p.static_backend_latency),
     commandWindow(p.command_window),
     prevArrival(0),
+    iasUnit(p.ias_unit),
     stats(*this)
 {
     DPRINTF(MemCtrl, "Setting up controller\n");
@@ -648,6 +649,10 @@ MemCtrl::accessAndRespond(PacketPtr pkt, Tick static_latency,
         // the static latency has passed
         port.schedTimingResp(pkt, response_time);
     } else {
+        // Inform IASUnit that packet has been processed
+        if (iasUnit) {
+            iasUnit->removePendingAddress(pkt);
+        }
         // @todo the packet is going to be deleted, and the MemPacket
         // is still having a pointer to it
         pendingDelete.reset(pkt);

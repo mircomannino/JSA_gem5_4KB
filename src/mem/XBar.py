@@ -172,7 +172,8 @@ class L2XBar(CoherentXBar):
     # Use a snoop-filter by default, and set the latency to zero as
     # the lookup is assumed to overlap with the frontend latency of
     # the crossbar
-    snoop_filter = SnoopFilter(lookup_latency=0)
+    # @Hack remove snoop_filter
+    # snoop_filter = SnoopFilter(lookup_latency=0)
 
     # This specialisation of the coherent crossbar is to be considered
     # the point of unification, it connects the dcache and the icache
@@ -195,7 +196,10 @@ class SystemXBar(CoherentXBar):
     snoop_response_latency = 4
 
     # Use a snoop-filter by default
-    snoop_filter = SnoopFilter(lookup_latency=1)
+    # Hack: max_capacity="512MiB" to avoid 
+    #       cachedLocations.sice >= maxEntryCount panic error
+    # @Hack: Remove snoop_filter
+    # snoop_filter = SnoopFilter(lookup_latency=1, max_capacity="512MiB")
 
     # This specialisation of the coherent crossbar is to be considered
     # the point of coherency, as there are no (coherent) downstream

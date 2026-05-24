@@ -38,6 +38,15 @@ namespace gem5
 namespace RiscvISA
 {
 
+TlbEntry::TlbEntry()
+    : paddr(0), vaddr(0), logBytes(0), pte(), lruSeq(0)
+{}
+
+TlbEntry::TlbEntry(const Addr paddr, const Addr vaddr, const unsigned logBytes,
+    const uint16_t asid) : 
+    paddr(paddr), vaddr(vaddr), logBytes(logBytes), asid(asid), pte(), lruSeq(0)
+{}
+
 void
 TlbEntry::serialize(CheckpointOut &cp) const
 {

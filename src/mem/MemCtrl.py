@@ -99,3 +99,6 @@ class MemCtrl(QoSMemCtrl):
 
     command_window = Param.Latency("10ns", "Static backend latency")
     disable_sanity_check = Param.Bool(False, "Disable port resp Q size check")
+
+    # Connection with IASUnit
+    ias_unit = Param.IASUnit(NULL, "IAS Unit object")
